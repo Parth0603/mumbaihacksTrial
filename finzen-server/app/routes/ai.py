@@ -1,56 +1,37 @@
-from fastapi import APIRouter, HTTPException, Header
-from typing import Optional
-from app.services.ai_recommendation import AIRecommendationService
-from app.utils.jwt import decode_access_token
-from app.config.database import get_database
+from fastapi import APIRouter, HTTPException, status, Depends
 from bson import ObjectId
+from datetime import datetime
+from app.config.database import get_database
+from app.utils.dependencies import get_current_user
+from app.services.ai_recommendation import AIRecommendationService
 
 router = APIRouter()
 
-def get_user_from_token(authorization: Optional[str] = Header(None)):
-    """Extract user ID from JWT token"""
-    if not authorization:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+@router.get("/recommendations", status_code=status.HTTP_200_OK)
+async def get_recommendations(user_id: str = Depends(get_current_user)):
+    """Get AI investment recommendations"""
+    db = get_database()
     
     try:
-        token = authorization.split(" ")[1]
-    except:
-        raise HTTPException(status_code=401, detail="Invalid authorization header")
-    
-    payload = decode_access_token(token)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Invalid token")
-    
-    return payload.get("sub")
-
-@router.get("/recommendations")
-async def get_recommendations(authorization: Optional[str] = Header(None)):
-    """Get AI recommendations"""
-    user_id = get_user_from_token(authorization)
-    
-    try:
-        db = get_database()
         user = await db.users.find_one({"_id": ObjectId(user_id)})
-        
         if not user:
-            raise HTTPException(status_code=404, detail="User not found")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found"
+            )
         
+        # Generate recommendation
         recommendation = await AIRecommendationService.generate_recommendation(user_id, user)
         
         # Cache it
         await AIRecommendationService.cache_recommendation(user_id, recommendation)
         
         return recommendation
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@router.get("/spending-analysis")
-async def get_spending_analysis(authorization: Optional[str] = Header(None)):
-    """Get spending pattern analysis"""
-    user_id = get_user_from_token(authorization)
     
-    try:
-        analysis = await AIRecommendationService.analyze_spending(user_id)
-        return analysis
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error generating recommendations: {str(e)}"
+        )
